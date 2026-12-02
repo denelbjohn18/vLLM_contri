@@ -170,6 +170,24 @@ class ReadStrategy(ABC):
             allowed_media_domains=model_config.allowed_media_domains,
         )
 
+    #: Video options a strategy sets itself. The model's own frame sampling
+    #: and loader win over the same keys in --media-io-kwargs.
+    _STRATEGY_VIDEO_KEYS = ("video_backend", "num_frames", "fps", "max_frames")
+
+    def _video_io(self, **strategy_kwargs: Any) -> VideoMediaIO:
+        """A video reader that keeps the configured decoder.
+
+        Carries the rest of the video entry of --media-io-kwargs (for example
+        `backend`), like the standard media connector does, and applies the
+        strategy's own frame sampling on top.
+        """
+        configured = {
+            key: value
+            for key, value in self._connector.media_io_kwargs.get("video", {}).items()
+            if key not in self._STRATEGY_VIDEO_KEYS
+        }
+        return VideoMediaIO(ImageMediaIO(), **configured, **strategy_kwargs)
+
     @abstractmethod
     def limits(self) -> DecisionLimits: ...
 
@@ -949,8 +967,7 @@ class JointSchemaStrategy(ReadStrategy):
         expanded. A video's soundtrack is heard with it when every video has
         one."""
         connector = self._connector
-        video_io = VideoMediaIO(
-            ImageMediaIO(),
+        video_io = self._video_io(
             num_frames=-1,
             fps=self.VIDEO_FPS,
             video_backend="clef_omni",
@@ -1166,7 +1183,7 @@ class ClefFlashStrategy(JointSchemaStrategy):
         self, media: Mapping[str, Sequence[str]], cache_salt: str | None
     ) -> MultiModalInput:
         connector = self._connector
-        video_io = VideoMediaIO(ImageMediaIO(), num_frames=-1, fps=self.VIDEO_FPS)
+        video_io = self._video_io(num_frames=-1, fps=self.VIDEO_FPS)
         try:
             images, videos = await asyncio.gather(
                 asyncio.gather(
@@ -1325,8 +1342,7 @@ class D3Strategy(ReadStrategy):
         """The system prompt and the media placeholders, with the media read
         once for every question of the request."""
         connector = self._connector
-        video_io = VideoMediaIO(
-            ImageMediaIO(),
+        video_io = self._video_io(
             num_frames=-1,
             fps=self.VIDEO_FPS,
             max_frames=self.VIDEO_MAX_FRAMES,

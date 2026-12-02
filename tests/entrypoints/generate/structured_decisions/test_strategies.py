@@ -765,6 +765,8 @@ async def test_joint_schema_video_audio_follows_model_modalities(
     rendered: dict[str, Any] = {}
 
     class FakeConnector:
+        media_io_kwargs: dict[str, dict[str, Any]] = {}
+
         async def fetch_image_async(self, url):
             raise AssertionError("no images in this test")
 
@@ -1560,3 +1562,44 @@ async def test_joint_reads_on_both_endpoints(dgemma, endpoint):
     assert [c.args[0] for c in engine.check_admission.call_args_list] == [1, 1, 1]
     assert engine.generate.call_count == 3
     assert response.usage.output_tokens == engine.generate.call_args.args[1].max_tokens
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "strategy_cls, render_args",
+    [
+        (JointSchemaStrategy, ()),
+        (ClefFlashStrategy, ()),
+        (D3Strategy, ("",)),
+    ],
+)
+async def test_video_strategies_keep_the_configured_decoder(strategy_cls, render_args):
+    """--media-io-kwargs picks the video decoder for the strategies' readers
+    as it does for the standard media connector."""
+    from unittest.mock import patch
+
+    from vllm.multimodal.media.connector import MediaConnector
+
+    media_io_kwargs = {
+        "video": {"backend": "torchcodec", "fps": 7, "video_backend": "opencv"}
+    }
+    connector = MediaConnector(media_io_kwargs=media_io_kwargs)
+    strategy = object.__new__(strategy_cls)
+    strategy._connector = connector
+    url = "data:video/mp4;base64,AA=="
+
+    with patch(
+        "vllm.multimodal.video.decode_video", side_effect=RuntimeError("stop")
+    ) as decode:
+        with pytest.raises(RuntimeError, match="stop"):
+            await connector.fetch_video_async(url)
+        with pytest.raises(RuntimeError, match="stop"):
+            await strategy._render_media(*render_args, {"video": [url]}, None)
+
+    assert [c.args[0] for c in decode.call_args_list][:2] == ["torchcodec"] * 2
+
+    # The strategy keeps its own frame sampling and loader.
+    video_io = strategy._video_io(num_frames=-1, fps=strategy.VIDEO_FPS)
+    assert video_io.kwargs["backend"] == "torchcodec"
+    assert video_io.kwargs["fps"] == strategy.VIDEO_FPS
+    assert video_io.num_frames == -1
