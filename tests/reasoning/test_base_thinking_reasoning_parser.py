@@ -350,6 +350,40 @@ class TestBaseThinkingReasoningParserStreaming:
         assert reasoning == "Some reasoning without end"
         assert content is None
 
+    def test_streaming_multi_token_delta_with_start_token(self, test_tokenizer):
+        """A delta carrying the start token plus reasoning text strips it.
+
+        Under multi-token deltas the start token does not arrive on its own,
+        so the parser has to drop it from the reasoning text itself.
+        """
+        parser = TestThinkingReasoningParser(test_tokenizer)
+
+        deltas = [
+            "<test:think>Some reasoning",
+            " content",
+            "</test:think>",
+            "Answer",
+        ]
+
+        reasoning, content = run_reasoning_extraction(parser, deltas, streaming=True)
+
+        assert reasoning == "Some reasoning content"
+        assert content == "Answer"
+
+    def test_streaming_multi_token_delta_with_start_token_no_end(self, test_tokenizer):
+        """Same, while the end token has not arrived yet."""
+        parser = TestThinkingReasoningParser(test_tokenizer)
+
+        deltas = [
+            "<test:think>Some reasoning",
+            " content",
+        ]
+
+        reasoning, content = run_reasoning_extraction(parser, deltas, streaming=True)
+
+        assert reasoning == "Some reasoning content"
+        assert content is None
+
     def test_streaming_only_end_token(self, test_tokenizer):
         """Test streaming when only end token appears."""
         parser = TestThinkingReasoningParser(test_tokenizer)

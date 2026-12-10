@@ -286,3 +286,84 @@ def test_reasoning(
     else:
         content_ids = parser.extract_content_ids(output)
         assert content_ids == []
+
+
+def _stream_with_token_ids(parser: ReasoningParser, tokenizer, steps):
+    """Drive streaming extraction with explicit (delta_text, delta_ids) steps."""
+    previous_text = ""
+    previous_ids: list[int] = []
+    reasoning_parts: list[str] = []
+    content_parts: list[str] = []
+    for delta_text, delta_ids in steps:
+        current_text = previous_text + delta_text
+        current_ids = previous_ids + delta_ids
+        message = parser.extract_reasoning_streaming(
+            previous_text,
+            current_text,
+            delta_text,
+            previous_ids,
+            current_ids,
+            delta_ids,
+        )
+        if message is not None:
+            if message.reasoning:
+                reasoning_parts.append(message.reasoning)
+            if message.content:
+                content_parts.append(message.content)
+        previous_text, previous_ids = current_text, current_ids
+    return "".join(reasoning_parts) or None, "".join(content_parts) or None
+
+
+def test_streaming_multi_token_delta_strips_start_token(deepseek_r1_qwen_tokenizer):
+    """A delta holding the start token plus reasoning tokens must not leak it.
+
+    With multi-token deltas (speculative decoding, wider stream intervals) the
+    start token arrives together with reasoning tokens instead of alone, so it
+    has to be stripped from the reasoning text.
+    """
+    parser: ReasoningParser = ReasoningParserManager.get_reasoning_parser(parser_name)(
+        deepseek_r1_qwen_tokenizer
+    )
+    encode = deepseek_r1_qwen_tokenizer.encode
+
+    first_ids = [parser.start_token_id] + encode(
+        "This is a reasoning", add_special_tokens=False
+    )
+    steps = [
+        (deepseek_r1_qwen_tokenizer.decode(first_ids), first_ids),
+        (" section", encode(" section", add_special_tokens=False)),
+        ("</think>", [parser.end_token_id]),
+        ("This is the rest", encode("This is the rest", add_special_tokens=False)),
+    ]
+
+    reasoning, content = _stream_with_token_ids(
+        parser, deepseek_r1_qwen_tokenizer, steps
+    )
+
+    assert reasoning == "This is a reasoning section"
+    assert content == "This is the rest"
+
+
+def test_streaming_multi_token_delta_strips_start_token_no_end(
+    deepseek_r1_qwen_tokenizer,
+):
+    """Same, while the end token has not arrived yet."""
+    parser: ReasoningParser = ReasoningParserManager.get_reasoning_parser(parser_name)(
+        deepseek_r1_qwen_tokenizer
+    )
+    encode = deepseek_r1_qwen_tokenizer.encode
+
+    first_ids = [parser.start_token_id] + encode(
+        "This is a reasoning", add_special_tokens=False
+    )
+    steps = [
+        (deepseek_r1_qwen_tokenizer.decode(first_ids), first_ids),
+        (" section", encode(" section", add_special_tokens=False)),
+    ]
+
+    reasoning, content = _stream_with_token_ids(
+        parser, deepseek_r1_qwen_tokenizer, steps
+    )
+
+    assert reasoning == "This is a reasoning section"
+    assert content is None
